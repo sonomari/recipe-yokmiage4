@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Photo Recipe Reader</title>
+    <style>
+        body { font-family: sans-serif; background: #fdf6e3; color: #5d4037; padding: 20px; text-align: center; }
+        .card { background: white; border-radius: 20px; padding: 30px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); max-width: 500px; margin: 0 auto; }
+        h1 { color: #d35400; }
+        #step-display { min-height: 120px; background: #fff9f0; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 1.2rem; font-weight: bold; padding: 20px; border: 2px solid #fbcf9b; margin: 20px 0; }
+        .status { font-size: 0.8rem; color: #888; margin-bottom: 10px; }
+        .loading-spinner { display: none; margin: 10px auto; width: 30px; height: 30px; border: 4px solid #f3f3f3; border-top: 4px solid #d35400; border-radius: 50%; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        input[type="file"] { display: none; }
+        .btn { background: #d35400; color: white; border: none; padding: 15px 30px; border-radius: 50px; font-size: 1.1rem; font-weight: bold; cursor: pointer; display: inline-block; margin: 10px; }
+        #voice-controls { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h1>👨‍🍳 レシピリーダー AI</h1>
+    <div id="status" class="status">レシピの写真を撮ってください</div>
+    <div id="loading" class="loading-spinner"></div>
+    
+    <div id="step-display">写真からレシピを読み取ります</div>
+
+    <label class="btn" id="upload-label">
+        📸 レシピを撮影する
+        <input type="file" id="image-input" accept="image/*" capture="environment">
+    </label>
+
+    <div id="voice-controls">
+        <p style="color: #e74c3c; font-weight: bold;">音声操作中... 「次」「前」「もう一度」</p>
+    </div>
+</div>
+
+<script type="module">
+    // --- 設定：ここにあなたのGemini APIキーを入れてください ---
+    const API_KEY = "AIzaSyDGbGe37LgM8eJgVR74U7oiERUiVo0iOnc"; 
+    const URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${API_KEY}`;
+
+    let recipeSteps = [];
+    let currentStep = -1;
+
+    const statusEl = document.getElementById('status');
+    const displayEl = document.getElementById('step-display');
+    const loadingEl = document.getElementById('loading');
+    const voiceControls = document.getElementById('voice-controls');
+    const uploadLabel = document.getElementById('upload-label');
+
+    // 1. 画像が選択されたらAIに送信
+    document.getElementById('image-input').addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        statusEl.innerText = "AIが解析中...";
+        loadingEl.style.display = "block";
+        uploadLabel.style.display = "none";
+
+        const base64Image = await toBase64(file);
+        const text = await callGemini(base64Image);
+
+        if (text) {
+            recipeSteps = text.split('\n').filter(s => s.trim().length > 0);
+            startCooking();
+        }
+    });
+
+    async function toBase64(file) {
+        return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.readAsDataURL(file);
+        });
+    }
+
+    async function callGemini(base64Data) {
+        const payload = {
+            contents: [{
+                parts: [
+                    { text: "このレシピ画像から、調理手順だけを抜き出して、1行に1ステップずつ短くリストアップしてください。材料の確認を最初の1行目に入れてください。" },
+                    { inline_data: { mime_type: "image/jpeg", data: base64Data } }
+                ]
+            }]
+        };
+
+        try {
+            const res = await fetch(URL, { method: "POST", body: JSON.stringify(payload) });
+            const json = await res.json();
+            return json.candidates[0].content.parts[0].text;
+        } catch (err) {
+            alert("AI連携に失敗しました。APIキーを確認してください。");
+            return null;
+        }
+    }
+
+    // 2. 音声操作ロジック
+    const synth = window.speechSynthesis;
+    const Recognition = window.webkitSpeechRecognition || window.SpeechRecognition;
+    const recognition = new Recognition();
+    recognition.lang = 'ja-JP';
+    recognition.continuous = true;
+
+    function startCooking() {
+        loadingEl.style.display = "none";
+        statusEl.innerText = "読み取り完了！音声操作を開始します。";
+        voiceControls.style.display = "block";
+        currentStep = -1;
+        nextStep();
+        recognition.start();
+    }
+
+    recognition.onresult = (event) => {
+        const speech = event.results[event.results.length - 1][0].transcript;
+        if (speech.includes("次") || speech.includes("スタート")) nextStep();
+        if (speech.includes("前") || speech.includes("戻")) prevStep();
+        if (speech.includes("もう一回") || speech.includes("もう一度")) repeatStep();
+    };
+
+    recognition.onend = () => recognition.start(); // 常に聞き取る
+
+    function speak(text) {
+        synth.cancel();
+        const uttr = new SpeechSynthesisUtterance(text);
+        uttr.lang = 'ja-JP';
+        synth.speak(uttr);
+        displayEl.innerText = text;
+    }
+
+    function nextStep() {
+        if (currentStep < recipeSteps.length - 1) {
+            currentStep++;
+            speak(recipeSteps[currentStep]);
+        } else {
+            speak("レシピは以上です。完成ですね！");
+        }
+    }
+
+    function prevStep() {
+        if (currentStep > 0) {
+            currentStep--;
+            speak(recipeSteps[currentStep]);
+        }
+    }
+
+    function repeatStep() {
+        if (currentStep >= 0) speak(recipeSteps[currentStep]);
+    }
+</script>
+
+</body>
+</html>
